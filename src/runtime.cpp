@@ -55,6 +55,9 @@ Model::Model(const std::string & path, int gpu_layers, const std::string & cache
     char model_name[256] = {};
     llama_model_meta_val_str(ptr.get(), "general.name", model_name, sizeof(model_name));
     name = model_name;
+    char pre[64] = {};
+    llama_model_meta_val_str(ptr.get(), "tokenizer.ggml.pre", pre, sizeof(pre));
+    qwen4 = architecture == "qwen4exp" && std::string(pre) == "qwen4";
     indexed = architecture == "qwen4exp";
     hybrid = architecture == "qwen35" || indexed;
     if (!mtp_path.empty()) {
@@ -83,6 +86,7 @@ Model::Model(const std::string & path, int gpu_layers, const std::string & cache
     vocab = llama_model_get_vocab(ptr.get());
 }
 std::string Model::generation_prompt() const {
+    if (qwen4) return "<|im_start|>assistant\n<think></think>";
     return "<|im_start|>assistant\n" + std::string(hybrid ? "<think>\n\n</think>\n\n" : "");
 }
 Tokens Model::tokens(const std::string & text, bool special) const {

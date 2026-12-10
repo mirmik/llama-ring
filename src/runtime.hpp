@@ -21,6 +21,7 @@ struct Model {
     std::unique_ptr<llama_model, decltype(&llama_model_free)> mtp_model{nullptr, llama_model_free};
     const llama_vocab * vocab;
     std::string architecture, name;
+    bool qwen4 = false;
     bool hybrid = false, indexed = false;
     ggml_type cache_type;
     int mtp_draft = 0;

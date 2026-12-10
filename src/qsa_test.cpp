@@ -19,10 +19,17 @@ int main(int argc, char ** argv) {
         const std::string mode = argc > 5 ? argv[5] : "baseline";
         require(count >= 64 && count <= 8192 && (mode == "baseline" || mode == "memory" || mode == "summary"), "Invalid test parameters");
         json results = json::array();
+        std::vector<std::string> mismatches;
         auto emit = [&](json item) { results.push_back(item); std::cout << item.dump() << std::endl; };
         auto compare = [&](const std::string & name, const std::vector<float> & a, const std::vector<float> & b, double tolerance = 1e-3) {
             auto item = compare_logits(a, b); item["test"] = name; emit(item);
-            require(item["kl"].get<double>() < tolerance && item["top1_equal"].get<bool>(), "Logits mismatch: " + name);
+            if (item["kl"].get<double>() >= tolerance || !item["top1_equal"].get<bool>()) {
+                mismatches.push_back(name);
+            }
+        };
+        auto finish = [&]() {
+            emit({{"passed", mismatches.empty()}, {"mode", mode}, {"failures", mismatches}});
+            return mismatches.empty() ? 0 : 1;
         };
         if (mode == "summary") {
             require(argc > 6, "Summary diagnostic requires a fixture");
@@ -109,11 +116,24 @@ int main(int argc, char ** argv) {
         }
         emit({{"test", "answer"}, {"text", model.text(generated)}, {"tokens", generated}, {"paired_decode_seconds", seconds(start)}});
         require(!generated.empty(), "Empty ordinary generation");
-        if (mode == "baseline") { emit({{"passed", true}, {"mode", mode}}); return 0; }
+        if (mode == "baseline") return finish();
 
         Context partitioned(model, capacity, 31, 5);
         partitioned.decode(prompt, 0, 0, true);
-        compare("batch31_vs_batch128", ordinary, partitioned.logits());
+        if (model.qwen4 && !old_ring) {
+            // CUDA can choose different MoE matmul kernels for 31 and 128 tokens.
+            // Measure upstream batch drift and test the ring at both batch sizes.
+            setenv("VCORTEX_QWEN4_RING", "0", 1);
+            Context stock31(model, capacity, 31, 5);
+            stock31.decode(prompt, 0, 0, true);
+            auto batch_drift = compare_logits(ordinary, stock31.logits());
+            batch_drift["test"] = "upstream_batch31_vs_batch128";
+            emit(batch_drift);
+            compare("ring_vs_upstream_batch31", stock31.logits(), partitioned.logits());
+            setenv("VCORTEX_QWEN4_RING", "1", 1);
+        } else {
+            compare("batch31_vs_batch128", ordinary, partitioned.logits());
+        }
         const auto probe = model.tokens(" 2850");
         ring.restore(base);
         ring.decode(probe, prompt.size(), 0, true);
@@ -144,11 +164,24 @@ int main(int argc, char ** argv) {
             ring.decode(probe, prompt.size(), 1, true);
             const auto branch_logits = ring.logits();
             require(main == ring.state(), "Branch pooling changed main state");
-            Context isolated(model, capacity, 128, 5);
-            isolated.restore(base);
-            require(llama_memory_attention_seq_rm(isolated.memory(), 0, 0, cut), "Control trim failed");
-            isolated.decode(probe, prompt.size(), 0, true);
-            compare("partial_branch_" + std::to_string(cut), isolated.logits(), branch_logits);
+            {
+                Context isolated(model, capacity, 128, 5);
+                isolated.restore(base);
+                require(llama_memory_attention_seq_rm(isolated.memory(), 0, 0, cut), "Control trim failed");
+                isolated.decode(probe, prompt.size(), 0, true);
+                compare("partial_branch_" + std::to_string(cut), isolated.logits(), branch_logits);
+            }
+            if (model.qwen4) {
+                // In the shared case main still owns the trimmed cells. Reserve only
+                // those cells in the control so it can allocate the probe at the same
+                // physical indices, without using a copied recurrent state.
+                Context aligned(model, capacity, 128, 5);
+                aligned.restore(base);
+                llama_memory_attention_seq_cp(aligned.memory(), 0, 1, 0, cut);
+                require(llama_memory_attention_seq_rm(aligned.memory(), 0, 0, cut), "Control trim failed");
+                aligned.decode(probe, prompt.size(), 0, true);
+                compare("partial_branch_same_slots_" + std::to_string(cut), aligned.logits(), branch_logits);
+            }
             ring.remove(1);
         }
 
@@ -197,13 +230,14 @@ int main(int argc, char ** argv) {
                 const auto saved = stream.ctx.state();
                 auto answer = stream.query(question, 8);
                 require(saved == stream.ctx.state(), "Query changed live state");
-                require(answer.eos && answer.text == "2850", "Prepared memory fact was not read");
+                if (!answer.eos || answer.text != "2850") {
+                    mismatches.push_back(std::string(rotate ? "ram_fact_" : "resident_fact_") + std::to_string(cycle));
+                }
                 emit({{"test", "compaction"}, {"ram_rotation", rotate}, {"cycle", cycle}, {"active", stream.active.size()},
                       {"bytes", saved.size()}, {"answer", answer.metrics()}, {"rotation", stream.ctx.rotation_stats()}});
             }
         }
-        emit({{"passed", true}, {"mode", mode}});
-        return 0;
+        return finish();
     } catch (const std::exception & e) {
         std::cerr << e.what() << '\n'; return 1;
     }

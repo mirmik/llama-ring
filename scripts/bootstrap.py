@@ -2,6 +2,7 @@
 """Extract a pinned upstream tree into .deps, then apply the local patch."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tarfile
@@ -30,8 +31,11 @@ with tempfile.TemporaryDirectory(prefix='vcortex-llama-') as tmp:
     destination.mkdir()
     with tarfile.open(archive) as tar:
         tar.extractall(destination, filter='data')
+    # The extracted tree has no .git of its own. Applying from inside a parent
+    # checkout can silently skip paths outside the current Git prefix.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(destination.parent))
     for patch in lock['patches']:
-        subprocess.run(['git', 'apply', '--check', str(root / patch)], cwd=destination, check=True)
-        subprocess.run(['git', 'apply', str(root / patch)], cwd=destination, check=True)
+        subprocess.run(['git', 'apply', '--check', str(root / patch)], cwd=destination, env=env, check=True)
+        subprocess.run(['git', 'apply', str(root / patch)], cwd=destination, env=env, check=True)
 (destination / 'vcortex-revision.json').write_text(json.dumps(lock, indent=2) + '\n')
 print(destination)

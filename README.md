@@ -52,12 +52,29 @@ from their transcripts.
 
 ## Start a conversation
 
-Provide your own GGUF. Supported architectures are **qwen3** (full attention)
-and **qwen35** (hybrid, with optional images), plus experimental
-**qwen4exp** (Qwen3.8-Flash-Next, with optional images and a separate MTP head); the model's metadata, not its filename,
-determines its architecture. Tested families include Qwen3-4B-Instruct-2507,
-Qwen3.5-derived 4B and 27B models. Other architectures are not implemented.
-Model weights and their licenses are separate from this project.
+Provide your own GGUF. The runner supports **qwen3** (full attention),
+**qwen35** (hybrid, with optional images), and **qwen4exp** (hybrid with QSA).
+The latter includes Qwen3.8-Flash-Next and Qwen4-35B-A3B. The runner reads the
+GGUF architecture and pre-tokenizer metadata. Model weights and their licenses
+are separate from this project.
+
+For Qwen4-35B-A3B text on an RTX 3090 Ti, build with
+`-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86`. Supply the first UD-IQ4_XS
+shard and keep both shards in the same directory. The following experimental
+configuration uses one session, Q8 KV, RAM rotation and ordinary decoding.
+
+```bash
+python scripts/serve.py --model /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+  --model-name qwen4-35b-a3b-ring --context 8192 --prefix 2048 \
+  --max-sessions 1 --max-summary 512 --max-output 512 --cache-type q8_0 --ram-rotation 1
+```
+
+In the RTX 3090 Ti CUDA test, Q8 reproduced the ordinary prefill and decode
+logits through 2304 input tokens. Four summary rotations preserved two test
+facts and a saved session reproduced its continuation. The strict memory
+test still reports logit differences after a uniform shift or a partial
+branch trim. With Q8, a one-token shift changed the top prediction on the
+256-token probe. See [the numerical checks](docs/experiments.md).
 
 Flash-Next needs substantially more model memory than the 27B configuration.
 The IQ4_XS shards occupy about 87.25 GiB on disk. The loader explicitly keeps
@@ -190,11 +207,12 @@ use ordinary decoding. Draft settings can change across a checkpoint restore:
 only target state is persisted, and draft KV starts fresh for each answer.
 Target weights, projector, cache type and memory layout must still match.
 
-Flash-Next caches QSA pooled keys in sequence-private F32 buffers. Branches
+The QSA cache stores pooled keys in sequence-private buffers at the indexer
+cache's precision. Matching its rounding matters at the sparse-selection cutoff. Branches
 sharing raw keys keep independent pool groupings; edits and restore invalidate
 affected derived entries. These buffers are rebuilt rather than serialized.
-Their size per indexer layer is `4 * indexer_head_size *
-(n_ctx / pool_size * n_seq_max + 1)` bytes, in addition to the KV cache.
+Each indexer layer reserves `n_ctx / pool_size * n_seq_max + 1` rows, each
+holding `indexer_head_size` elements in the configured K format.
 Set `VCORTEX_QSA_CACHE=0` before startup to use the previous full-recomputation
 path for comparisons. Caching is enabled by default in ring mode.
 

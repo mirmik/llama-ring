@@ -43,7 +43,7 @@ static void configure_chat(common_chat_templates_inputs & inputs, const json & r
         inputs.tools.erase(std::remove_if(inputs.tools.begin(),inputs.tools.end(),[&](const auto & tool){return tool.name!=name;}),inputs.tools.end());
         require(!inputs.tools.empty(),"Named tool_choice must name a supplied tool");
         inputs.tool_choice=COMMON_CHAT_TOOL_CHOICE_REQUIRED;
-    } else inputs.tool_choice=common_chat_tool_choice_parse_oaicompat(choice.get<std::string>());
+    } else inputs.tool_choice=common_chat_tool_choice_parse_oaicompat(choice.get<std::string>(), inputs.tools);
     const auto fmt=req.contains("response_format") && !req.at("response_format").is_null()?req.at("response_format"):json::object();
     if(fmt.value("type",std::string())=="json_object") inputs.json_schema=fmt.value("schema",json({{"type","object"}})).dump();
     if(fmt.value("type",std::string())=="json_schema") inputs.json_schema=fmt.at("json_schema").at("schema").dump();
@@ -71,7 +71,7 @@ int main(int argc,char **argv) {
         const std::string save_path=get("--slot-save-path","");
         if(!save_path.empty()) std::filesystem::create_directories(save_path);
         const int mtp_draft=std::stoi(get("--mtp-draft","0"));
-        json compatibility={{"version",5},{"mtp_draft",mtp_draft},{"shared",shared},{"llama_session_version",LLAMA_SESSION_VERSION},{"model",std::filesystem::canonical(args.at("--model")).string()},
+        json compatibility={{"version",6},{"mtp_draft",mtp_draft},{"shared",shared},{"llama_session_version",LLAMA_SESSION_VERSION},{"model",std::filesystem::canonical(args.at("--model")).string()},
             {"model_size",std::filesystem::file_size(args.at("--model"))},
             {"model_mtime",std::filesystem::last_write_time(args.at("--model")).time_since_epoch().count()},
             {"p",p},{"a",a},{"output",limit},{"summary",summary},{"quantum",quantum},{"trigger",trigger},
@@ -185,7 +185,7 @@ int main(int argc,char **argv) {
                             const std::string sentinel="vcortex_prefix_boundary_"+id;
                             common_chat_msg sentinel_msg;sentinel_msg.role="user";sentinel_msg.content=sentinel;
                             prefix_inputs.messages.push_back(sentinel_msg);
-                            auto rendered_prefix=common_chat_templates_apply(templates.get(),prefix_inputs).prompt;
+                            auto rendered_prefix=common_chat_templates_apply(templates.get(),prefix_inputs).prompt.str();
                             const auto boundary=rendered_prefix.rfind("<|im_start|>user\n"+sentinel);
                             require(boundary!=std::string::npos,"Unsupported model template user boundary");
                             std::string immutable=rendered_prefix.substr(0,boundary);
@@ -193,7 +193,7 @@ int main(int argc,char **argv) {
                         const auto count=model.tokens(immutable).size();
                         send({{"event","done"},{"result",{{"prefix_tokens",count},{"prefix_capacity",p},
                             {"summary_capacity",summary},{"prefix_fits",count+summary+128<=size_t(p)},
-                            {"history_tokens",vision.tokenize(common_chat_templates_apply(templates.get(),inputs).prompt,media).tokens.size()}}}});
+                            {"history_tokens",vision.tokenize(common_chat_templates_apply(templates.get(),inputs).prompt.str(),media).tokens.size()}}}});
                     } else if(op=="save") {
                         require(sessions.count(session_id),"Slot is empty");
                         auto & s=*sessions.at(session_id);
@@ -244,8 +244,8 @@ int main(int argc,char **argv) {
                         if(sessions.count(session_id) && (sessions[session_id]->signature!=signature || sessions[session_id]->shadow.phase==Shadow::Phase::failed)) {sessions.erase(session_id);++resets;}
                         if(sessions.count(session_id)) inputs.now=sessions[session_id]->now;
                         inputs.add_generation_prompt=false;
-                        auto history=common_chat_templates_apply(templates.get(),inputs);
-                        auto multimodal=vision.tokenize(history.prompt,media);
+                        const auto history=common_chat_templates_apply(templates.get(),inputs).prompt.str();
+                        auto multimodal=vision.tokenize(history,media);
                         const auto & full=multimodal.tokens;
                         bool reuse=sessions.count(session_id) && begins(full,sessions[session_id]->ledger);
                         if(reuse) {
@@ -265,7 +265,7 @@ int main(int argc,char **argv) {
                             const std::string sentinel="vcortex_prefix_boundary_"+id;
                             common_chat_msg sentinel_msg;sentinel_msg.role="user";sentinel_msg.content=sentinel;
                             prefix_inputs.messages.push_back(sentinel_msg);
-                            auto rendered_prefix=common_chat_templates_apply(templates.get(),prefix_inputs).prompt;
+                            auto rendered_prefix=common_chat_templates_apply(templates.get(),prefix_inputs).prompt.str();
                             const auto boundary=rendered_prefix.rfind("<|im_start|>user\n"+sentinel);
                             require(boundary!=std::string::npos,"Unsupported model template user boundary");
                             std::string immutable=rendered_prefix.substr(0,boundary);
@@ -284,10 +284,11 @@ int main(int argc,char **argv) {
                         send({{"event","context"},{"context_state",context}});
                         inputs.add_generation_prompt=true;
                         auto params=common_chat_templates_apply(templates.get(),inputs);
-                        auto prompt=model.tokens(params.prompt);
+                        const auto rendered=params.prompt.str();
+                        auto prompt=model.tokens(rendered);
                         if(!media.hashes.empty()) {
-                            require(params.prompt.compare(0,history.prompt.size(),history.prompt)==0,"Multimodal generation prompt changed history");
-                            prompt=full;auto tail=model.tokens(params.prompt.substr(history.prompt.size()));prompt.insert(prompt.end(),tail.begin(),tail.end());
+                            require(rendered.compare(0,history.size(),history)==0,"Multimodal generation prompt changed history");
+                            prompt=full;auto tail=model.tokens(rendered.substr(history.size()));prompt.insert(prompt.end(),tail.begin(),tail.end());
                         }
                         require(begins(prompt,full),"Model template cannot append a generation prompt");
                         Tokens suffix(prompt.begin()+full.size(),prompt.end());

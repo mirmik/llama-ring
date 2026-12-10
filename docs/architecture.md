@@ -64,7 +64,7 @@ are tracked separately: many image KV cells can share one temporal coordinate.
 Only complete image chunks can be evicted. General nonuniform axis edits and
 video/audio are not supported. The ordinary attention gate is preserved.
 
-## Flash-Next QSA and PLE
+## Qwen4 and Flash-Next QSA and PLE
 
 The experimental `qwen4exp` text path retains the same mixed-history policy.
 Attention edits coordinate ordinary KV and the QSA indexer cache through
@@ -73,27 +73,28 @@ The borrowed attention component is used for occupancy queries, not independent
 mutations of indexed memory. Recurrent tensors, including PLE convolution
 history, stay with their branch.
 
-Upstream caches pooled QSA keys inside shared indexer cells and allows only
-whole-sequence copies. A partial prefix copy can give one shared raw key different
-neighbors in different branches. `VCORTEX_QWEN4_RING=1` instead pools all blocks
-in the current graph and never writes pooled results back into shared cells.
-Each sequence groups its visible cells in order, including across a P/A gap.
-Arbitrary text cuts therefore do not need rounding to four tokens. This costs
-more pooling work than the upstream incremental cache; it is an experimental
-path focused on correctness. Ordinary upstream contexts retain their default behavior.
+A partial prefix copy can give one shared raw indexer key different neighbors
+in different branches. Ring mode keeps the raw keys in the shared indexer KV
+and writes derived block keys into a separate per-sequence buffer. A sequence
+edit invalidates the affected groupings. The next decode rebuilds the pooled
+keys before sparse selection. The reference mode (`VCORTEX_QSA_CACHE=0`)
+recomputes the pools of the current batch in its graph. Both paths allow
+arbitrary text cuts, including across a P/A gap.
 
 Raw indexer keys receive position metadata updates but no RoPE rotation.
 Attention K uses the uniform partial-RoPE shift, including the full-head
-Hadamard undo/redo for Q8. QSA block positions and pooled keys are rebuilt from
-the edited layout. Full native snapshots include both caches and recurrent state.
+Hadamard undo/redo for Q8. QSA reads each block's new coordinates from the
+corresponding attention cell and rounds its pooled key to the indexer K format
+before top-k selection. Full native snapshots include both caches and recurrent state.
 
 PLE n-gram predecessors come from the current sequence's token metadata; missing
 predecessors are EOS. After compaction, new tokens therefore see the retained tail
 or, when that tail is empty, the new prefix. The PLE convolution history still
 contains the old stream history, just like GDN recurrence. Existing tail states
 are not recomputed at the new seam. This is an explicit approximation, not an
-equivalence claim to evaluating the new text from scratch. Flash-Next MTP and
-images remain disabled until separately validated.
+equivalence claim to evaluating the new text from scratch. Qwen4-35B-A3B has
+been exercised with text and ordinary decoding. Flash-Next has separate MTP
+and image paths.
 
 ## RAM rotation and disk snapshots
 

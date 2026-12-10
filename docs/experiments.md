@@ -51,7 +51,7 @@ Q8 MTP runs select the floating-input path; model weights and KV remain quantize
 
 ## Synthetic streaming CLIs
 
-For Flash-Next, run the QSA probe before a streaming experiment:
+For Qwen4-35B-A3B and Flash-Next, run the QSA probe before a streaming experiment:
 
 ```bash
 build/bin/llama-qsa-test /path/to/first-shard.gguf 99 f16 2208 baseline
