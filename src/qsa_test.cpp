@@ -89,10 +89,10 @@ int main(int argc, char ** argv) {
         const bool old_ring = std::getenv("VCORTEX_QSA_REFERENCE_RING") != nullptr;
         setenv("VCORTEX_QWEN4_RING", old_ring ? "1" : "0", 1);
         if (old_ring) setenv("VCORTEX_QSA_CACHE", "0", 1);
-        Context stock(model, capacity, 128, 5);
+        auto stock = std::make_unique<Context>(model, capacity, 128, 5);
         auto start = Clock::now();
-        stock.decode(prompt, 0, 0, true);
-        const auto ordinary = stock.logits();
+        stock->decode(prompt, 0, 0, true);
+        const auto ordinary = stock->logits();
         emit({{"test", "ordinary_prefill"}, {"tokens", prompt.size()}, {"seconds", seconds(start)}});
         setenv("VCORTEX_QWEN4_RING", "1", 1);
         if (old_ring) setenv("VCORTEX_QSA_CACHE", "1", 1);
@@ -109,30 +109,34 @@ int main(int argc, char ** argv) {
             const auto token = llama_token(std::max_element(logits.begin(), logits.end()) - logits.begin());
             if (llama_vocab_is_eog(model.vocab, token)) break;
             generated.push_back(token);
-            stock.decode({token}, prompt.size() + i, 0, true);
+            stock->decode({token}, prompt.size() + i, 0, true);
             ring.decode({token}, prompt.size() + i, 0, true);
-            logits = stock.logits();
+            logits = stock->logits();
             compare("decode_" + std::to_string(i), logits, ring.logits());
         }
         emit({{"test", "answer"}, {"text", model.text(generated)}, {"tokens", generated}, {"paired_decode_seconds", seconds(start)}});
         require(!generated.empty(), "Empty ordinary generation");
+        stock.reset();
         if (mode == "baseline") return finish();
 
-        Context partitioned(model, capacity, 31, 5);
-        partitioned.decode(prompt, 0, 0, true);
+        auto prefill31 = [&] {
+            Context test(model, capacity, 31, 5);
+            test.decode(prompt, 0, 0, true);
+            return test.logits();
+        };
+        const auto partitioned = prefill31();
         if (model.qwen4 && !old_ring) {
             // CUDA can choose different MoE matmul kernels for 31 and 128 tokens.
             // Measure upstream batch drift and test the ring at both batch sizes.
             setenv("VCORTEX_QWEN4_RING", "0", 1);
-            Context stock31(model, capacity, 31, 5);
-            stock31.decode(prompt, 0, 0, true);
-            auto batch_drift = compare_logits(ordinary, stock31.logits());
+            const auto stock31 = prefill31();
+            auto batch_drift = compare_logits(ordinary, stock31);
             batch_drift["test"] = "upstream_batch31_vs_batch128";
             emit(batch_drift);
-            compare("ring_vs_upstream_batch31", stock31.logits(), partitioned.logits());
+            compare("ring_vs_upstream_batch31", stock31, partitioned);
             setenv("VCORTEX_QWEN4_RING", "1", 1);
         } else {
-            compare("batch31_vs_batch128", ordinary, partitioned.logits());
+            compare("batch31_vs_batch128", ordinary, partitioned);
         }
         const auto probe = model.tokens(" 2850");
         ring.restore(base);
