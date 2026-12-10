@@ -118,7 +118,7 @@ these fragments. The client's original transcript remains its responsibility.
   short cached turns; the runner profile allows 1800 seconds. For these
   characters, merge `"context_management": "runner"`, `"send_session_id": true`
   and `"request_timeout": 1800` for a manual deployment.
-- [model-layout profiles](deploy/model-layout/README.md): `flash-ring` and
+- `~/model-layout/README.md` (model-layout profiles): `flash-ring` and
   `27b-ring` select separate runtime aliases and Nemor profiles, with dedicated
   checkpoint directories. They switch context management and timeouts together
   with the connection profile; `flash` and `27b` retain the native runtimes.
